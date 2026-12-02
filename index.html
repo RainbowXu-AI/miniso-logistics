@@ -27,6 +27,9 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Micr
 .ms-actions{padding:4px 8px;border-bottom:1px solid var(--border);margin-bottom:4px;position:sticky;top:0;background:var(--bg-primary);z-index:1}
 .ms-actions label{display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;font-weight:500}
 .ms-list{max-height:280px;overflow-y:auto}
+.ms-search{width:100%;box-sizing:border-box;padding:5px 8px;margin-bottom:4px;border:1px solid var(--border);border-radius:4px;font-size:13px;outline:none}
+.ms-search:focus{border-color:var(--accent)}
+.ms-list label.hidden-opt{display:none}
 .ms-list label{display:flex;align-items:center;gap:6px;padding:4px 8px;cursor:pointer;border-radius:4px;font-size:13px;white-space:nowrap}
 .ms-list label:hover{background:var(--bg-secondary)}
 .ms-list input[type=checkbox]{cursor:pointer}
@@ -221,6 +224,25 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Micr
     <!-- Delay Analysis Tab -->
     <div class="tab-content" id="tab-delay">
       <div class="metrics-grid" id="delayMetrics"></div>
+      <div class="chart-grid"><div class="chart-card full">
+        <div class="chart-title">船公司 × 指标总览 <span>各指标独立取样 · 点击表头排序</span></div>
+        <div class="table-scroll" style="max-height:500px;">
+          <table class="data-table" id="carrierMetricsTable">
+            <thead style="position:sticky;top:0;background:#f8fafc;z-index:10;">
+              <tr>
+                <th style="cursor:pointer;" onclick="sortCarrierMetrics('carrier')">船公司 ↕</th>
+                <th style="cursor:pointer;" onclick="sortCarrierMetrics('total')">柜量 ↕</th>
+                <th style="cursor:pointer;" onclick="sortCarrierMetrics('onTimeRate')">准班率(%) ↕</th>
+                <th style="cursor:pointer;" onclick="sortCarrierMetrics('avgDestDelay')">目的港平均延误(天) ↕</th>
+                <th style="cursor:pointer;" onclick="sortCarrierMetrics('avgDepDelay')">发货港平均延误(天) ↕</th>
+                <th style="cursor:pointer;" onclick="sortCarrierMetrics('avgTransit')">平均海运时间(天) ↕</th>
+                <th style="cursor:pointer;" onclick="sortCarrierMetrics('avgLoad')">平均装船周期(天) ↕</th>
+              </tr>
+            </thead>
+            <tbody id="carrierMetricsBody"></tbody>
+          </table>
+        </div>
+      </div></div>
       <div class="chart-grid"><div class="chart-card full"><div class="chart-title">船公司延误排行 <span>柜量 & 延误柜占比</span></div><div class="chart-container h500"><canvas id="chartCarrierDelayRank"></canvas></div></div></div>
       <div class="chart-grid"><div class="chart-card full"><div class="chart-title">船公司准班率排行 <span>按准班率降序</span></div><div class="chart-container h500"><canvas id="chartCarrierOnTimeRank"></canvas></div></div></div>
       <div class="chart-grid"><div class="chart-card full"><div class="chart-title">船公司周度平均延误 <span>按 ETD 周 · 每家船公司一条线</span></div><div class="chart-container h500"><canvas id="chartCarrierWeeklyDelay"></canvas></div></div></div>
@@ -661,16 +683,38 @@ function buildMultiSelect(wrapperId, options, formatter, defaultSelected){
 
   var defSet = (defaultSelected && defaultSelected.length) ? defaultSelected : null;
   list.innerHTML=options.map(function(opt){
+    var optStr=String(opt);
     var checked = defSet ? (defSet.indexOf(opt)>=0) : true;
-    return '<label><input type="checkbox" value="'+opt+'"'+(checked?' checked':'')+'> '+(formatter?formatter(opt):opt)+'</label>';
+    return '<label data-opt="'+optStr.replace(/"/g,'&quot;')+'"><input type="checkbox" value="'+opt+'"'+(checked?' checked':'')+'> '+(formatter?formatter(opt):opt)+'</label>';
   }).join('');
   if(defSet){ allCb.checked = (options.length>0 && defSet.length===options.length); }
   else { allCb.checked = true; }
+
+  // 选项搜索框：支持英文代码/汉字模糊匹配（覆盖所有多选筛选器）
+  var search=document.createElement('input');
+  search.type='text'; search.className='ms-search'; search.placeholder='输入字母或汉字筛选选项…';
+  panel.insertBefore(search, panel.firstChild);
+  search.addEventListener('input', function(){
+    var q=search.value.trim().toLowerCase();
+    list.querySelectorAll('label').forEach(function(lb){
+      if(!q){ lb.classList.remove('hidden-opt'); return; }
+      var opt=lb.getAttribute('data-opt')||'';
+      var text=lb.textContent.toLowerCase();
+      lb.classList.toggle('hidden-opt', opt.toLowerCase().indexOf(q)<0 && text.indexOf(q)<0);
+    });
+  });
+  search.addEventListener('click', function(e){ e.stopPropagation(); });
+  search.addEventListener('keydown', function(e){ e.stopPropagation(); });
 
   trigger.addEventListener('click', function(e){
     e.stopPropagation();
     document.querySelectorAll('.ms-panel').forEach(function(p){ if(p!==panel) p.classList.remove('open'); });
     panel.classList.toggle('open');
+    if(panel.classList.contains('open')){
+      search.value='';
+      list.querySelectorAll('label').forEach(function(lb){ lb.classList.remove('hidden-opt'); });
+      setTimeout(function(){ try{ search.focus(); }catch(err){} }, 0);
+    }
   });
 
   list.addEventListener('change', function(){
@@ -823,11 +867,12 @@ function renderOverview(){
   var onTimeRate=arrived.length>0?(onTime.length/arrived.length*100).toFixed(1):'0.0';
   var delays=arrived.filter(function(r){return r.delay!==null;}).map(function(r){return r.delay;});
   var avgDelay=delays.length>0?(delays.reduce(function(a,b){return a+b;},0)/delays.length).toFixed(1):'0.0';
-  var destDelays=arrived.filter(function(r){return typeof r.destDelay==='number';}).map(function(r){return r.destDelay;});
+  // 口径：每个指标独立取样 —— 有该指标所需的字段就计入，不受其他字段缺失影响
+  var destDelays=filteredData.filter(function(r){return typeof r.destDelay==='number';}).map(function(r){return r.destDelay;});
   var avgDestDelay=destDelays.length>0?(destDelays.reduce(function(a,b){return a+b;},0)/destDelays.length).toFixed(1):'0.0';
   var depDelays=filteredData.filter(function(r){return typeof r.depDelay==='number';}).map(function(r){return r.depDelay;});
   var avgDepDelay=depDelays.length>0?(depDelays.reduce(function(a,b){return a+b;},0)/depDelays.length).toFixed(1):'0.0';
-  var transits=arrived.filter(function(r){return r.actualTransit!==null;}).map(function(r){return r.actualTransit;});
+  var transits=filteredData.filter(function(r){return r.actualTransit!==null;}).map(function(r){return r.actualTransit;});
   var avgTransit=transits.length>0?(transits.reduce(function(a,b){return a+b;},0)/transits.length).toFixed(1):'0.0';
   var inTransit=filteredData.filter(function(r){return r.status==='transit';}).length;
   var loadCycles=filteredData.map(function(r){return r.loadingCycle;}).filter(function(v){return typeof v==='number';});
@@ -836,10 +881,10 @@ function renderOverview(){
   document.getElementById('overviewMetrics').innerHTML=
     '<div class="metric-card"><div class="metric-label">总柜量</div><div class="metric-value">'+total+'</div><div class="metric-sub">已到港 '+arrived.length+' | 在途 '+inTransit+'</div></div>'+
     '<div class="metric-card"><div class="metric-label">准班率</div><div class="metric-value '+(onTimeRate>=80?'good':onTimeRate>=60?'warn':'bad')+'">'+onTimeRate+'%</div><div class="metric-sub">准班 '+onTime.length+' / 已到港 '+arrived.length+'</div></div>'+
-    '<div class="metric-card"><div class="metric-label">目的港平均延误天数</div><div class="metric-value '+(avgDestDelay<=2?'good':avgDestDelay<=7?'warn':'bad')+'">'+avgDestDelay+'</div><div class="metric-sub">天 (ATA − 原始ETA)</div></div>'+
-    '<div class="metric-card"><div class="metric-label">发货港平均延误天数</div><div class="metric-value '+(avgDepDelay<=2?'good':avgDepDelay<=7?'warn':'bad')+'">'+avgDepDelay+'</div><div class="metric-sub">天 (POL ATD − 原始ETD)</div></div>'+
-    '<div class="metric-card"><div class="metric-label">平均海运时间</div><div class="metric-value">'+avgTransit+'</div><div class="metric-sub">天 (POL ATD → ATA)</div></div>'+
-    '<div class="metric-card"><div class="metric-label">平均装船周期</div><div class="metric-value">'+avgLoad+'</div><div class="metric-sub">天 (Create Time → POL ATD)</div></div>';
+    '<div class="metric-card"><div class="metric-label">目的港平均延误天数</div><div class="metric-value '+(avgDestDelay<=2?'good':avgDestDelay<=7?'warn':'bad')+'">'+avgDestDelay+'</div><div class="metric-sub">天 (ATA − 原始ETA) · 样本 '+destDelays.length+' 柜</div></div>'+
+    '<div class="metric-card"><div class="metric-label">发货港平均延误天数</div><div class="metric-value '+(avgDepDelay<=2?'good':avgDepDelay<=7?'warn':'bad')+'">'+avgDepDelay+'</div><div class="metric-sub">天 (POL ATD − 原始ETD) · 样本 '+depDelays.length+' 柜</div></div>'+
+    '<div class="metric-card"><div class="metric-label">平均海运时间</div><div class="metric-value">'+avgTransit+'</div><div class="metric-sub">天 (POL ATD → ATA) · 样本 '+transits.length+' 柜</div></div>'+
+    '<div class="metric-card"><div class="metric-label">平均装船周期</div><div class="metric-value">'+avgLoad+'</div><div class="metric-sub">天 (Create Time → POL ATD) · 样本 '+loadCycles.length+' 柜</div></div>';
 
   var weekData=groupBy(filteredData,function(r){return r.week||'未知';});
   var weekKeys=Object.keys(weekData).sort();
@@ -990,6 +1035,9 @@ function renderTransit(){
 var carrierDelayData=[];
 var carrierSortKey='avgDelay';
 var carrierSortDesc=true;
+var carrierMetricsData=[];
+var carrierMetricsSortKey='total';
+var carrierMetricsSortDesc=true;
 
 function renderDelay(){
   var arrived=filteredData.filter(function(r){return r.delay!==null;});
@@ -1114,8 +1162,67 @@ function renderDelay(){
     }
   });
 
+  // 船公司 × 指标总览（各指标独立取样：有该指标所需字段才计入）
+  var onTimeMap={};
+  carrierDelayData.forEach(function(c){ onTimeMap[c.carrier]=c.onTimeRate; });
+  carrierMetricsData=[];
+  var byCarrierAll=groupBy(filteredData,function(r){return r.carrier;});
+  for(var c in byCarrierAll){
+    var rows=byCarrierAll[c];
+    var dRows=rows.filter(function(r){return typeof r.destDelay==='number';});
+    var pRows=rows.filter(function(r){return typeof r.depDelay==='number';});
+    var tRows=rows.filter(function(r){return r.actualTransit!==null;});
+    var lRows=rows.filter(function(r){return typeof r.loadingCycle==='number';});
+    var avgOf=function(arr){ return arr.length>0?arr.reduce(function(a,b){return a+b;},0)/arr.length:null; };
+    carrierMetricsData.push({
+      carrier:c,
+      total:rows.length,
+      onTimeRate:(onTimeMap[c]!==undefined)?onTimeMap[c]:null,
+      avgDestDelay:avgOf(dRows.map(function(r){return r.destDelay;})),
+      avgDepDelay:avgOf(pRows.map(function(r){return r.depDelay;})),
+      avgTransit:avgOf(tRows.map(function(r){return r.actualTransit;})),
+      avgLoad:avgOf(lRows.map(function(r){return r.loadingCycle;})),
+      nDest:dRows.length,nDep:pRows.length,nTransit:tRows.length,nLoad:lRows.length
+    });
+  }
+  renderCarrierMetricsTable();
+
   // Render table
   renderCarrierDelayTable();
+}
+
+function renderCarrierMetricsTable(){
+  var data=carrierMetricsData.slice().sort(function(a,b){
+    var k=carrierMetricsSortKey;
+    if(k==='carrier'){
+      return carrierMetricsSortDesc ? b.carrier.localeCompare(a.carrier) : a.carrier.localeCompare(b.carrier);
+    }
+    var va=a[k],vb=b[k];
+    if(va===null&&vb===null) return 0;
+    if(va===null) return 1;
+    if(vb===null) return -1;
+    return carrierMetricsSortDesc ? vb-va : va-vb;
+  });
+  function clsDelay(v){ return v===null?'':(v<=2?'good':v<=7?'warn':'bad'); }
+  function fmtVal(v,d){ return v===null?'—':v.toFixed(d===undefined?1:d); }
+  function pctCls(v){ return v===null?'':(v>=60?'good':v>=40?'warn':'bad'); }
+  document.getElementById('carrierMetricsBody').innerHTML=data.map(function(c){
+    var name=c.carrier+(CARRIER_FULL[c.carrier]?' ('+CARRIER_FULL[c.carrier]+')':'');
+    return '<tr>'+
+      '<td style="text-align:left;"><b>'+name+'</b></td>'+
+      '<td>'+c.total+'</td>'+
+      '<td class="'+pctCls(c.onTimeRate)+'">'+(c.onTimeRate===null?'—':c.onTimeRate.toFixed(1)+'%')+'</td>'+
+      '<td class="'+clsDelay(c.avgDestDelay)+'">'+fmtVal(c.avgDestDelay)+' <span style="color:#999;font-size:11px;">('+c.nDest+')</span></td>'+
+      '<td class="'+clsDelay(c.avgDepDelay)+'">'+fmtVal(c.avgDepDelay)+' <span style="color:#999;font-size:11px;">('+c.nDep+')</span></td>'+
+      '<td>'+fmtVal(c.avgTransit)+' <span style="color:#999;font-size:11px;">('+c.nTransit+')</span></td>'+
+      '<td>'+fmtVal(c.avgLoad)+' <span style="color:#999;font-size:11px;">('+c.nLoad+')</span></td>'+
+    '</tr>';
+  }).join('');
+}
+
+function sortCarrierMetrics(key){
+  if(carrierMetricsSortKey===key){carrierMetricsSortDesc=!carrierMetricsSortDesc;}else{carrierMetricsSortKey=key;carrierMetricsSortDesc=true;}
+  renderCarrierMetricsTable();
 }
 
 function renderCarrierDelayTable(){
